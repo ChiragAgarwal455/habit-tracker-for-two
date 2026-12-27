@@ -1,0 +1,81 @@
+@import "tailwindcss";
+
+@theme {
+  /* Warm Paper & Ink palette */
+  --color-linen: #fbf8f3;
+  --color-ivory: #fffdf9;
+  --color-sand: #f2ece2;
+  --color-hairline: #e6dfd4;
+  --color-hairline-strong: #d5cbbe;
+
+  --color-ink: #26221f;
+  --color-ink-muted: #6e655e;
+  --color-ink-subtle: #968c83;
+
+  /* Profile 1 — Sage Pine */
+  --color-sage: #3f6b5b;
+  --color-sage-hover: #33574a;
+  --color-sage-soft: #eaf2ee;
+  --color-sage-border: #c5d9cf;
+
+  /* Profile 2 — Terracotta Clay */
+  --color-clay: #a65d46;
+  --color-clay-hover: #8c4c38;
+  --color-clay-soft: #f8ece7;
+  --color-clay-border: #e5c4b8;
+
+  /* Quiet status accents */
+  --color-warning: #8f5c23;
+  --color-warning-soft: #f8efe2;
+  --color-danger: #9e3d35;
+  --color-danger-soft: #f9ebe9;
+
+  /* Typography */
+  --font-display: "Fraunces", Georgia, Cambria, "Times New Roman", serif;
+  --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+
+  /* Radii & Shadows */
+  --radius-card: 1.125rem;
+  --radius-control: 0.75rem;
+  --shadow-card: 0 1px 2px rgba(38, 34, 31, 0.04), 0 4px 16px -6px rgba(38, 34, 31, 0.06);
+  --shadow-float: 0 8px 24px -8px rgba(38, 34, 31, 0.14);
+}
+
+@layer base {
+  html {
+    background-color: var(--color-linen);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background-color: var(--color-linen);
+    color: var(--color-ink);
+  }
+
+  button,
+  [role="button"],
+  a {
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
