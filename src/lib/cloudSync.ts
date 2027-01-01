@@ -9,34 +9,42 @@ import {
 } from 'firebase/firestore';
 import {
   APP_CONFIG,
-  PROFILE_CONFIGS,
   PROFILE_IDS,
-  getValidHabitIds,
-  isTopicHabit,
+  getHabitById,
 } from '../config/habits';
 import type {
   DailyHabitState,
   DayEntryMap,
-  HabitOverride,
+  HabitConfig,
   ProfileEntriesMap,
   ProfileId,
   ProfileMeta,
-  TrackerDataV1,
+  TrackerDataV2,
 } from '../types/storage';
 import { isValidDateKey } from './dates';
 import { getFirebaseServices } from './firebase';
-import { normalizeTopic } from './storage';
+import {
+  migrateV1ProfileMeta,
+  normalizeNumericValue,
+  normalizeTopic,
+  sanitizeHabitConfig,
+} from './storage';
 
 export type CloudSyncStatus = 'disabled' | 'connecting' | 'synced' | 'syncing' | 'offline' | 'error';
 
 export interface CloudMetaDoc {
-  schemaVersion: number;
+  schemaVersion?: number;
   updatedAt?: string;
   lastBackupAt?: string | null;
   profiles?: Partial<
     Record<
       ProfileId,
-      { name?: string; habitOverrides?: Record<string, HabitOverride> }
+      {
+        name?: string;
+        habits?: unknown[];
+        habitLabels?: Record<string, string>;
+        habitOverrides?: Record<string, { label?: string; description?: string }>;
+      }
     >
   >;
 }
@@ -45,38 +53,56 @@ export interface CloudEntryDoc {
   profileId?: string;
   dateKey?: string;
   updatedAt?: string;
-  habits?: Record<string, { completed?: boolean; topic?: string | null }>;
+  habits?: Record<
+    string,
+    { completed?: boolean; value?: number | null; topic?: string | null }
+  >;
 }
 
 export function buildEntryDocId(profileId: ProfileId, dateKey: string): string {
   return `${profileId}_${dateKey}`;
 }
 
-function cleanOverrides(
+function parseCloudProfileMeta(
   profileId: ProfileId,
-  raw: Record<string, HabitOverride> | undefined,
-): Record<string, HabitOverride> | undefined {
-  if (!raw || typeof raw !== 'object') return undefined;
-  const validIds = getValidHabitIds(profileId);
-  const out: Record<string, HabitOverride> = {};
-  for (const [id, val] of Object.entries(raw)) {
-    if (!validIds.has(id) || !val || typeof val !== 'object') continue;
-    const label =
-      typeof val.label === 'string' && val.label.trim().length > 0
-        ? val.label.trim().slice(0, 60)
-        : undefined;
-    const description =
-      typeof val.description === 'string' && val.description.trim().length > 0
-        ? val.description.trim().slice(0, 100)
-        : undefined;
-    if (label || description) {
-      out[id] = {
-        ...(label ? { label } : {}),
-        ...(description ? { description } : {}),
-      };
+  raw:
+    | {
+        name?: string;
+        habits?: unknown[];
+        habitLabels?: Record<string, string>;
+        habitOverrides?: Record<string, { label?: string; description?: string }>;
+      }
+    | undefined,
+): ProfileMeta {
+  // Automatically migrate legacy v1 cloud meta documents that lack `habits[]`.
+  if (!raw || !Array.isArray(raw.habits)) {
+    return migrateV1ProfileMeta(profileId, raw);
+  }
+
+  const fallback = migrateV1ProfileMeta(profileId, raw);
+  const seen = new Set<string>();
+  const habits: HabitConfig[] = [];
+  for (const item of raw.habits) {
+    const clean = sanitizeHabitConfig(item);
+    if (!clean || seen.has(clean.id)) continue;
+    seen.add(clean.id);
+    habits.push(clean);
+  }
+
+  const habitLabels: Record<string, string> = {};
+  if (raw.habitLabels && typeof raw.habitLabels === 'object') {
+    for (const [id, label] of Object.entries(raw.habitLabels)) {
+      if (typeof label === 'string' && label.trim().length > 0) {
+        habitLabels[id] = label.trim().slice(0, 60);
+      }
     }
   }
-  return Object.keys(out).length > 0 ? out : undefined;
+
+  return {
+    name: fallback.name,
+    habits,
+    ...(Object.keys(habitLabels).length > 0 ? { habitLabels } : {}),
+  };
 }
 
 export function parseCloudMetaDoc(raw: CloudMetaDoc | undefined): {
@@ -84,20 +110,10 @@ export function parseCloudMetaDoc(raw: CloudMetaDoc | undefined): {
   lastBackupAt: string | null;
   updatedAt: string;
 } {
-  const primaryName = raw?.profiles?.primary?.name?.trim().slice(0, 40);
-  const partnerName = raw?.profiles?.partner?.name?.trim().slice(0, 40);
-  const primaryOverrides = cleanOverrides('primary', raw?.profiles?.primary?.habitOverrides);
-  const partnerOverrides = cleanOverrides('partner', raw?.profiles?.partner?.habitOverrides);
   return {
     profiles: {
-      primary: {
-        name: primaryName || PROFILE_CONFIGS.primary.defaultName,
-        ...(primaryOverrides ? { habitOverrides: primaryOverrides } : {}),
-      },
-      partner: {
-        name: partnerName || PROFILE_CONFIGS.partner.defaultName,
-        ...(partnerOverrides ? { habitOverrides: partnerOverrides } : {}),
-      },
+      primary: parseCloudProfileMeta('primary', raw?.profiles?.primary),
+      partner: parseCloudProfileMeta('partner', raw?.profiles?.partner),
     },
     lastBackupAt:
       typeof raw?.lastBackupAt === 'string' && !Number.isNaN(Date.parse(raw.lastBackupAt))
@@ -112,6 +128,7 @@ export function parseCloudMetaDoc(raw: CloudMetaDoc | undefined): {
 
 export function parseCloudEntryDocs(
   docs: Array<{ id: string; data: CloudEntryDoc }>,
+  profiles?: Record<ProfileId, ProfileMeta>,
 ): Record<ProfileId, ProfileEntriesMap> {
   const entries: Record<ProfileId, ProfileEntriesMap> = {
     primary: {},
@@ -131,20 +148,29 @@ export function parseCloudEntryDocs(
 
     const rawHabits = item.data.habits ?? {};
     const day: DayEntryMap = {};
+    const profileMeta = profiles?.[profileId];
 
     for (const [habitId, rawState] of Object.entries(rawHabits)) {
       if (!rawState || typeof rawState !== 'object') continue;
-      if (isTopicHabit(profileId, habitId)) {
-        const topic = normalizeTopic(rawState.topic);
-        const completed = Boolean(rawState.completed || topic !== null);
-        if (completed || topic !== null) {
-          day[habitId] = {
-            completed,
-            ...(topic !== null ? { topic } : {}),
-          };
-        }
-      } else if (rawState.completed === true) {
-        day[habitId] = { completed: true };
+      const habit = profileMeta ? getHabitById(profileMeta, habitId) : undefined;
+      const topic = normalizeTopic(rawState.topic);
+      const value = normalizeNumericValue(rawState.value);
+      const isTargetMet =
+        habit?.mode === 'target' &&
+        habit.target !== undefined &&
+        value !== null &&
+        value >= habit.target;
+      const completed =
+        habit?.mode === 'target'
+          ? isTargetMet || (Boolean(rawState.completed) && value === null)
+          : Boolean(rawState.completed || topic !== null);
+
+      if (completed || (value !== null && value > 0) || topic !== null) {
+        day[habitId] = {
+          completed,
+          ...(value !== null && (value > 0 || habit?.mode === 'target') ? { value } : {}),
+          ...(topic !== null ? { topic } : {}),
+        };
       }
     }
 
@@ -164,7 +190,7 @@ export interface SubscribeHandlers {
     hasPendingWrites: boolean,
   ) => void;
   onEntries: (
-    entries: Record<ProfileId, ProfileEntriesMap>,
+    rawDocs: Array<{ id: string; data: CloudEntryDoc }>,
     docIds: string[],
     fromCache: boolean,
     hasPendingWrites: boolean,
@@ -206,7 +232,7 @@ export function subscribeToHousehold(uid: string, handlers: SubscribeHandlers): 
         data: d.data() as CloudEntryDoc,
       }));
       handlers.onEntries(
-        parseCloudEntryDocs(docs),
+        docs,
         snap.docs.map((d) => d.id),
         snap.metadata.fromCache,
         snap.metadata.hasPendingWrites,
@@ -247,7 +273,13 @@ export async function writeHabitEntry(
   );
   const nowIso = new Date().toISOString();
 
-  if (nextState === null || (!nextState.completed && !nextState.topic)) {
+  const normalizedTopic = normalizeTopic(nextState?.topic);
+  const normalizedValue = normalizeNumericValue(nextState?.value);
+  const isEmpty =
+    nextState === null ||
+    (!nextState.completed && normalizedTopic === null && (normalizedValue === null || normalizedValue <= 0));
+
+  if (isEmpty) {
     await setDoc(
       ref,
       {
@@ -263,20 +295,11 @@ export async function writeHabitEntry(
     return;
   }
 
-  const sanitized: DailyHabitState = isTopicHabit(profileId, habitId)
-    ? {
-        completed: true,
-        ...(normalizeTopic(nextState.topic) !== null
-          ? { topic: normalizeTopic(nextState.topic) }
-          : {}),
-      }
-    : { completed: true };
-
-  // When topic is explicitly cleared on a topic habit, delete the nested `topic` key cleanly.
-  const habitPayload =
-    isTopicHabit(profileId, habitId) && !sanitized.topic
-      ? { completed: true, topic: deleteField() }
-      : sanitized;
+  const habitPayload: Record<string, unknown> = {
+    completed: Boolean(nextState.completed),
+    value: normalizedValue !== null ? normalizedValue : deleteField(),
+    topic: normalizedTopic !== null ? normalizedTopic : deleteField(),
+  };
 
   await setDoc(
     ref,
@@ -292,7 +315,7 @@ export async function writeHabitEntry(
   );
 }
 
-export async function writeProfileNames(
+export async function writeProfilesMeta(
   uid: string,
   profiles: Record<ProfileId, ProfileMeta>,
 ): Promise<void> {
@@ -338,7 +361,7 @@ const MAX_BATCH_OPS = 400;
  */
 export async function replaceCloudHousehold(
   uid: string,
-  data: TrackerDataV1,
+  data: TrackerDataV2,
   existingEntryDocIds: string[],
 ): Promise<void> {
   const services = getFirebaseServices();
@@ -347,7 +370,9 @@ export async function replaceCloudHousehold(
   const nowIso = new Date().toISOString();
   const nextDocIds = new Set<string>();
 
-  type BatchOp = () => { kind: 'set'; docId: string; payload: Record<string, unknown> } | { kind: 'delete'; docId: string };
+  type BatchOp = () =>
+    | { kind: 'set'; docId: string; payload: Record<string, unknown> }
+    | { kind: 'delete'; docId: string };
   const ops: BatchOp[] = [];
 
   for (const profileId of PROFILE_IDS) {
@@ -374,7 +399,6 @@ export async function replaceCloudHousehold(
     }
   }
 
-  // First commit metadata.
   const metaRef = doc(services.db, 'households', uid, 'meta', 'settings');
   await setDoc(metaRef, {
     schemaVersion: APP_CONFIG.schemaVersion,
@@ -383,7 +407,6 @@ export async function replaceCloudHousehold(
     profiles: data.profiles,
   });
 
-  // Then commit entry sets/deletes in chunks.
   for (let i = 0; i < ops.length; i += MAX_BATCH_OPS) {
     const chunk = ops.slice(i, i + MAX_BATCH_OPS);
     const batch = writeBatch(services.db);

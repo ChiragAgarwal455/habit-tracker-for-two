@@ -1,17 +1,26 @@
-import { resolveProfileHabits } from '../config/habits';
+import { getActiveHabits } from '../config/habits';
 import { getTodayLocal, parseDateKey, shiftDateKey } from './dates';
-import type { ProfileEntriesMap, ProfileId, ProfileMeta } from '../types/storage';
+import { getDayMetCount, getDayScore, getHabitProgress, isHabitMet } from './progress';
+import type {
+  HabitConfig,
+  ProfileEntriesMap,
+  ProfileMeta,
+  TrackerDataV2,
+} from '../types/storage';
 
 export const MILESTONE_THRESHOLDS = [7, 14, 30, 60, 100, 200, 365] as const;
 
 export interface RollingDaySlot {
   dateKey: string;
   done: boolean;
+  /** Fractional completion in [0, 1] for smooth oklab shading. */
+  progress: number;
 }
 
 export interface HabitConsistency {
   habitId: string;
   label: string;
+  mode: HabitConfig['mode'];
   /** Oldest to newest across the last 7 local days ending on `todayKey`. */
   last7: RollingDaySlot[];
   rolling7Count: number;
@@ -19,54 +28,73 @@ export interface HabitConsistency {
   last28: RollingDaySlot[];
   rolling28Count: number;
   totalDays: number;
-  /**
-   * Completed days in the current active run under a 1-day grace ("never miss twice") rule.
-   * Counts only completed days (missed days never inflate the number).
-   * Stops once two consecutive days are missed.
-   */
+  /** Completed (goal-met) days in the current active run under a 1-day grace rule. */
   gentleRunDays: number;
-  /** True when the active gentle run bridged at least one single-day gap. */
   usedGraceDay: boolean;
-  /** All-time longest run of completed days under the 1-day grace rule. */
   bestRunDays: number;
-  /** Highest cumulative milestone threshold reached, or null if below 7 total days. */
   milestone: number | null;
 }
 
 export interface DailyTickSlot {
   dateKey: string;
-  count: number; // 0..4
+  /** Mean fractional progress across active habits (0..1). */
+  score: number;
+  metCount: number;
+  totalCount: number;
 }
 
 export interface HeatmapCell {
   dateKey: string;
-  count: number; // 0..4
+  /** Mean fractional progress across active habits (0..1). */
+  score: number;
+  metCount: number;
+  totalCount: number;
   isFuture: boolean;
 }
 
 export interface HeatmapWeekColumn {
   weekStartKey: string;
   monthLabel: string | null;
-  cells: HeatmapCell[]; // length 7, Monday (0) .. Sunday (6)
+  cells: HeatmapCell[];
 }
 
 export interface ProfileSummary {
-  /** Current active-day streak (days with >= 1 habit done, 1-day grace). */
+  activeHabitCount: number;
+  /** Current active-day streak (days with >= 1 met habit or >0 effort, 1-day grace). */
   liveStreak: number;
   usedGraceDay: boolean;
-  /** All-time longest active-day streak (1-day grace). */
   bestStreak: number;
-  /** Total check-ins in the viewed calendar month. */
-  monthTicks: number;
-  /** Possible check-ins in the viewed month (elapsed days * 4 for current month, full days * 4 for past months). */
-  monthPossibleTicks: number;
+  /** Mean dayScore across elapsed days in the viewed month (0..100). */
   monthPercent: number;
-  /** Unique days in the viewed month with >= 1 habit completed. */
+  /** Total met habit check-ins in the viewed month. */
+  monthTicks: number;
+  /** Possible check-ins in the viewed month (elapsed days * activeHabitCount). */
+  monthPossibleTicks: number;
+  /** Unique days in the viewed month with any recorded progress > 0. */
   monthDaysLogged: number;
-  /** Days in the viewed month with all 4 habits completed. */
+  /** Days in the viewed month where ALL active habits were fully met. */
   monthPerfectDays: number;
-  /** Number of elapsed days considered for the viewed month. */
   monthDaysElapsed: number;
+}
+
+export interface AlignedDaySlot {
+  dateKey: string;
+  primaryScore: number;
+  partnerScore: number;
+  primaryMet: number;
+  primaryTotal: number;
+  partnerMet: number;
+  partnerTotal: number;
+}
+
+export interface TogetherSummary {
+  primary: ProfileSummary;
+  partner: ProfileSummary;
+  duoLiveStreak: number;
+  duoUsedGraceDay: boolean;
+  duoBestStreak: number;
+  mutualPerfectDays: number;
+  alignedDays30: AlignedDaySlot[];
 }
 
 function getHighestMilestone(totalDays: number): number | null {
@@ -79,15 +107,11 @@ function getHighestMilestone(totalDays: number): number | null {
   return highest;
 }
 
-/**
- * Walks backwards from `todayKey` using a 1-day grace ("never miss twice") rule.
- * Counts only actual completed days so missed days never inflate the run.
- */
 function computeCurrentGraceRun(
-  completedDates: Set<string>,
+  qualifyingDates: Set<string>,
   todayKey: string,
 ): { runDays: number; usedGraceDay: boolean } {
-  if (completedDates.size === 0) {
+  if (qualifyingDates.size === 0) {
     return { runDays: 0, usedGraceDay: false };
   }
 
@@ -96,12 +120,12 @@ function computeCurrentGraceRun(
   let usedGraceDay = false;
   let pendingGraceGap = false;
 
-  const isTodayDone = completedDates.has(todayKey);
+  const isTodayDone = qualifyingDates.has(todayKey);
   let cursor = isTodayDone ? todayKey : shiftDateKey(todayKey, -1);
 
-  const maxLookback = Math.max(completedDates.size * 3 + 30, 3660);
+  const maxLookback = Math.max(qualifyingDates.size * 3 + 30, 3660);
   for (let i = 0; i < maxLookback; i++) {
-    if (completedDates.has(cursor)) {
+    if (qualifyingDates.has(cursor)) {
       runDays++;
       if (pendingGraceGap) {
         usedGraceDay = true;
@@ -123,14 +147,10 @@ function computeCurrentGraceRun(
   return { runDays, usedGraceDay };
 }
 
-/**
- * Computes the all-time longest run under the 1-day grace ("never miss twice") rule.
- * Counts only actual completed days.
- */
-export function computeBestGraceRun(completedDates: Set<string>): number {
-  if (completedDates.size === 0) return 0;
+export function computeBestGraceRun(qualifyingDates: Set<string>): number {
+  if (qualifyingDates.size === 0) return 0;
 
-  const sorted = Array.from(completedDates).sort();
+  const sorted = Array.from(qualifyingDates).sort();
   let best = 1;
   let current = 1;
 
@@ -140,7 +160,6 @@ export function computeBestGraceRun(completedDates: Set<string>): number {
     const diffDays = Math.round(
       (currDate.getTime() - prevDate.getTime()) / (1000 * 60 * 60 * 24),
     );
-    // diffDays === 1 is consecutive; diffDays === 2 bridges exactly one missed day.
     if (diffDays <= 2) {
       current++;
     } else {
@@ -154,45 +173,39 @@ export function computeBestGraceRun(completedDates: Set<string>): number {
   return best;
 }
 
-export function getDailyTickCount(
-  entries: ProfileEntriesMap,
-  profileId: ProfileId,
-  dateKey: string,
-): number {
-  const day = entries[dateKey];
-  if (!day) return 0;
-  return resolveProfileHabits(profileId).filter((habit) => day[habit.id]?.completed)
-    .length;
-}
-
 export function computeRollingDailyTicks(
   entries: ProfileEntriesMap,
-  profileId: ProfileId,
+  profileMeta: ProfileMeta,
   days: number = 28,
   todayKey: string = getTodayLocal(),
 ): DailyTickSlot[] {
+  const activeHabits = getActiveHabits(profileMeta);
+  const totalCount = activeHabits.length;
   const slots: DailyTickSlot[] = [];
+
   for (let offset = -(days - 1); offset <= 0; offset++) {
     const dateKey = shiftDateKey(todayKey, offset);
+    const day = entries[dateKey];
     slots.push({
       dateKey,
-      count: getDailyTickCount(entries, profileId, dateKey),
+      score: getDayScore(activeHabits, day),
+      metCount: getDayMetCount(activeHabits, day),
+      totalCount,
     });
   }
   return slots;
 }
 
-/**
- * Builds a Monday-first rolling activity heatmap ending on the week containing `todayKey`.
- */
 export function computeActivityHeatmap(
   entries: ProfileEntriesMap,
-  profileId: ProfileId,
+  profileMeta: ProfileMeta,
   weeks: number = 20,
   todayKey: string = getTodayLocal(),
 ): HeatmapWeekColumn[] {
+  const activeHabits = getActiveHabits(profileMeta);
+  const totalCount = activeHabits.length;
+
   const todayDate = parseDateKey(todayKey);
-  // Convert Sun(0)..Sat(6) -> Mon(0)..Sun(6)
   const todayWeekdayIndex = (todayDate.getDay() + 6) % 7;
   const currentWeekMonday = shiftDateKey(todayKey, -todayWeekdayIndex);
   const firstMonday = shiftDateKey(currentWeekMonday, -(weeks - 1) * 7);
@@ -209,14 +222,16 @@ export function computeActivityHeatmap(
     for (let d = 0; d < 7; d++) {
       const dateKey = shiftDateKey(weekStartKey, d);
       const isFuture = dateKey > todayKey;
+      const day = isFuture ? undefined : entries[dateKey];
       cells.push({
         dateKey,
-        count: isFuture ? 0 : getDailyTickCount(entries, profileId, dateKey),
+        score: isFuture ? 0 : getDayScore(activeHabits, day),
+        metCount: isFuture ? 0 : getDayMetCount(activeHabits, day),
+        totalCount,
         isFuture,
       });
     }
 
-    // Label a column when the 1st of a month falls in it, or on the very first column.
     const firstOfMonthCell = cells.find((c) => c.dateKey.endsWith('-01'));
     if (firstOfMonthCell) {
       const monthKey = firstOfMonthCell.dateKey.slice(0, 7);
@@ -238,25 +253,27 @@ export function computeActivityHeatmap(
 
 export function computeProfileSummary(
   entries: ProfileEntriesMap,
-  profileId: ProfileId,
+  profileMeta: ProfileMeta,
   viewYear: number,
   viewMonthIndex: number,
   todayKey: string = getTodayLocal(),
 ): ProfileSummary {
-  const habitCount = resolveProfileHabits(profileId).length;
-  const activeDates = new Set<string>();
+  const activeHabits = getActiveHabits(profileMeta);
+  const activeHabitCount = activeHabits.length;
 
-  for (const dateKey of Object.keys(entries)) {
-    if (dateKey <= todayKey && getDailyTickCount(entries, profileId, dateKey) > 0) {
-      activeDates.add(dateKey);
+  // For active-day streaks, a day qualifies when at least one active habit is fully met.
+  const streakDates = new Set<string>();
+  for (const [dateKey, day] of Object.entries(entries)) {
+    if (dateKey <= todayKey && getDayMetCount(activeHabits, day) > 0) {
+      streakDates.add(dateKey);
     }
   }
 
   const { runDays: liveStreak, usedGraceDay } = computeCurrentGraceRun(
-    activeDates,
+    streakDates,
     todayKey,
   );
-  const bestStreak = computeBestGraceRun(activeDates);
+  const bestStreak = computeBestGraceRun(streakDates);
 
   const todayDate = parseDateKey(todayKey);
   const isCurrentMonth =
@@ -274,32 +291,39 @@ export function computeProfileSummary(
 
   const monthPrefix = `${viewYear}-${String(viewMonthIndex + 1).padStart(2, '0')}-`;
   let monthTicks = 0;
+  let monthScoreSum = 0;
   let monthDaysLogged = 0;
   let monthPerfectDays = 0;
 
-  for (const dateKey of Object.keys(entries)) {
+  for (const [dateKey, day] of Object.entries(entries)) {
     if (!dateKey.startsWith(monthPrefix) || dateKey > todayKey) continue;
-    const count = getDailyTickCount(entries, profileId, dateKey);
-    if (count > 0) {
+    const score = getDayScore(activeHabits, day);
+    const met = getDayMetCount(activeHabits, day);
+    if (score > 0 || met > 0) {
       monthDaysLogged++;
-      monthTicks += count;
+      monthScoreSum += score;
+      monthTicks += met;
     }
-    if (count === habitCount) {
+    if (activeHabitCount > 0 && met === activeHabitCount) {
       monthPerfectDays++;
     }
   }
 
-  const monthPossibleTicks = monthDaysElapsed * habitCount;
+  const monthPossibleTicks = monthDaysElapsed * activeHabitCount;
+  // Month % reflects exact fractional effort (so 1800/2000 steps boosts Month %!).
   const monthPercent =
-    monthPossibleTicks > 0 ? Math.round((monthTicks / monthPossibleTicks) * 100) : 0;
+    monthDaysElapsed > 0 && activeHabitCount > 0
+      ? Math.round((monthScoreSum / monthDaysElapsed) * 100)
+      : 0;
 
   return {
+    activeHabitCount,
     liveStreak,
     usedGraceDay,
     bestStreak,
+    monthPercent,
     monthTicks,
     monthPossibleTicks,
-    monthPercent,
     monthDaysLogged,
     monthPerfectDays,
     monthDaysElapsed,
@@ -308,14 +332,13 @@ export function computeProfileSummary(
 
 export function computeHabitConsistency(
   entries: ProfileEntriesMap,
-  habitId: string,
-  label: string,
+  habit: HabitConfig,
   todayKey: string = getTodayLocal(),
 ): HabitConsistency {
-  const completedDates = new Set<string>();
+  const metDates = new Set<string>();
   for (const [dateKey, day] of Object.entries(entries)) {
-    if (dateKey <= todayKey && day[habitId]?.completed) {
-      completedDates.add(dateKey);
+    if (dateKey <= todayKey && isHabitMet(habit, day[habit.id])) {
+      metDates.add(dateKey);
     }
   }
 
@@ -323,24 +346,27 @@ export function computeHabitConsistency(
   let rolling28Count = 0;
   for (let offset = -27; offset <= 0; offset++) {
     const dateKey = shiftDateKey(todayKey, offset);
-    const done = completedDates.has(dateKey);
+    const state = entries[dateKey]?.[habit.id];
+    const done = isHabitMet(habit, state);
+    const progress = getHabitProgress(habit, state);
     if (done) rolling28Count++;
-    last28.push({ dateKey, done });
+    last28.push({ dateKey, done, progress });
   }
 
   const last7 = last28.slice(-7);
   const rolling7Count = last7.filter((s) => s.done).length;
-  const totalDays = completedDates.size;
+  const totalDays = metDates.size;
 
   const { runDays: gentleRunDays, usedGraceDay } = computeCurrentGraceRun(
-    completedDates,
+    metDates,
     todayKey,
   );
-  const bestRunDays = computeBestGraceRun(completedDates);
+  const bestRunDays = computeBestGraceRun(metDates);
 
   return {
-    habitId,
-    label,
+    habitId: habit.id,
+    label: habit.label,
+    mode: habit.mode,
     last7,
     rolling7Count,
     last28,
@@ -355,11 +381,93 @@ export function computeHabitConsistency(
 
 export function computeProfileConsistency(
   entries: ProfileEntriesMap,
-  profileId: ProfileId,
+  profileMeta: ProfileMeta,
   todayKey: string = getTodayLocal(),
-  profileMeta?: ProfileMeta,
 ): HabitConsistency[] {
-  return resolveProfileHabits(profileId, profileMeta).map((habit) =>
-    computeHabitConsistency(entries, habit.id, habit.label, todayKey),
+  return getActiveHabits(profileMeta).map((habit) =>
+    computeHabitConsistency(entries, habit, todayKey),
   );
+}
+
+/** Computes shared side-by-side metrics for the `History → Us` view. */
+export function computeTogetherSummary(
+  data: TrackerDataV2,
+  viewYear: number,
+  viewMonthIndex: number,
+  todayKey: string = getTodayLocal(),
+): TogetherSummary {
+  const primaryActive = getActiveHabits(data.profiles.primary);
+  const partnerActive = getActiveHabits(data.profiles.partner);
+
+  const primary = computeProfileSummary(
+    data.entries.primary,
+    data.profiles.primary,
+    viewYear,
+    viewMonthIndex,
+    todayKey,
+  );
+  const partner = computeProfileSummary(
+    data.entries.partner,
+    data.profiles.partner,
+    viewYear,
+    viewMonthIndex,
+    todayKey,
+  );
+
+  // Duo streak: dates where BOTH profiles met at least 1 active habit.
+  const allDates = new Set([
+    ...Object.keys(data.entries.primary),
+    ...Object.keys(data.entries.partner),
+  ]);
+  const duoDates = new Set<string>();
+  const monthPrefix = `${viewYear}-${String(viewMonthIndex + 1).padStart(2, '0')}-`;
+  let mutualPerfectDays = 0;
+
+  for (const dateKey of allDates) {
+    if (dateKey > todayKey) continue;
+    const pMet = getDayMetCount(primaryActive, data.entries.primary[dateKey]);
+    const hMet = getDayMetCount(partnerActive, data.entries.partner[dateKey]);
+    if (pMet > 0 && hMet > 0) {
+      duoDates.add(dateKey);
+    }
+    if (
+      dateKey.startsWith(monthPrefix) &&
+      primaryActive.length > 0 &&
+      partnerActive.length > 0 &&
+      pMet === primaryActive.length &&
+      hMet === partnerActive.length
+    ) {
+      mutualPerfectDays++;
+    }
+  }
+
+  const { runDays: duoLiveStreak, usedGraceDay: duoUsedGraceDay } =
+    computeCurrentGraceRun(duoDates, todayKey);
+  const duoBestStreak = computeBestGraceRun(duoDates);
+
+  const alignedDays30: AlignedDaySlot[] = [];
+  for (let offset = -29; offset <= 0; offset++) {
+    const dateKey = shiftDateKey(todayKey, offset);
+    const pDay = data.entries.primary[dateKey];
+    const hDay = data.entries.partner[dateKey];
+    alignedDays30.push({
+      dateKey,
+      primaryScore: getDayScore(primaryActive, pDay),
+      partnerScore: getDayScore(partnerActive, hDay),
+      primaryMet: getDayMetCount(primaryActive, pDay),
+      primaryTotal: primaryActive.length,
+      partnerMet: getDayMetCount(partnerActive, hDay),
+      partnerTotal: partnerActive.length,
+    });
+  }
+
+  return {
+    primary,
+    partner,
+    duoLiveStreak,
+    duoUsedGraceDay,
+    duoBestStreak,
+    mutualPerfectDays,
+    alignedDays30,
+  };
 }

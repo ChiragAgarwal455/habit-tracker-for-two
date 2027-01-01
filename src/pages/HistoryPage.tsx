@@ -3,8 +3,17 @@ import { ChevronLeft, ChevronRight, ArrowUpRight } from 'lucide-react';
 import { ActivityHeatmap } from '../components/ActivityHeatmap';
 import { ConsistencySection } from '../components/ConsistencySection';
 import { ProfileSummaryStrip } from '../components/ProfileSummaryStrip';
-import { ProfileSwitcher } from '../components/ProfileSwitcher';
-import { PROFILE_CONFIGS, resolveProfileHabits } from '../config/habits';
+import {
+  HistoryModeSwitcher,
+  type HistoryViewMode,
+} from '../components/ProfileSwitcher';
+import { TogetherView } from '../components/TogetherView';
+import {
+  PROFILE_CONFIGS,
+  formatDefaultHabitLabelFromId,
+  getActiveHabits,
+  getHabitById,
+} from '../config/habits';
 import { computeProfileSummary } from '../lib/consistency';
 import {
   formatDisplayDate,
@@ -14,37 +23,52 @@ import {
   getTodayLocal,
   shiftMonth,
 } from '../lib/dates';
-import type { ProfileEntriesMap, ProfileId, ProfileMeta } from '../types/storage';
+import {
+  formatHabitValue,
+  getDayMetCount,
+  getDayScore,
+  getIntensityColor,
+  isHabitMet,
+} from '../lib/progress';
+import type { ProfileId, TrackerDataV2 } from '../types/storage';
 
 const WEEKDAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
 
 interface HistoryPageProps {
-  activeProfileId: ProfileId;
-  profileNames: Record<ProfileId, string>;
-  profileMeta: ProfileMeta;
-  entries: ProfileEntriesMap;
+  data: TrackerDataV2;
   onProfileChange: (profileId: ProfileId) => void;
-  onSelectDate: (dateKey: string) => void;
+  onSelectDate: (profileId: ProfileId, dateKey: string) => void;
 }
 
 export function HistoryPage({
-  activeProfileId,
-  profileNames,
-  profileMeta,
-  entries,
+  data,
   onProfileChange,
   onSelectDate,
 }: HistoryPageProps) {
   const todayKey = getTodayLocal();
   const todayMonth = getMonthParts(todayKey);
 
+  const [mode, setMode] = useState<HistoryViewMode>(data.activeProfileId);
   const [viewMonth, setViewMonth] = useState(todayMonth);
 
+  const names = {
+    primary: data.profiles.primary.name,
+    partner: data.profiles.partner.name,
+  };
+
+  const handleModeChange = (nextMode: HistoryViewMode) => {
+    setMode(nextMode);
+    if (nextMode !== 'us') {
+      onProfileChange(nextMode);
+    }
+  };
+
+  const activeProfileId: ProfileId = mode === 'us' ? data.activeProfileId : mode;
+  const profileMeta = data.profiles[activeProfileId];
+  const entries = data.entries[activeProfileId];
   const config = PROFILE_CONFIGS[activeProfileId];
-  const habits = useMemo(
-    () => resolveProfileHabits(activeProfileId, profileMeta),
-    [activeProfileId, profileMeta],
-  );
+  const activeHabits = getActiveHabits(profileMeta);
+
   const isCurrentMonth =
     viewMonth.year === todayMonth.year &&
     viewMonth.monthIndex === todayMonth.monthIndex;
@@ -63,12 +87,12 @@ export function HistoryPage({
     () =>
       computeProfileSummary(
         entries,
-        activeProfileId,
+        profileMeta,
         viewMonth.year,
         viewMonth.monthIndex,
         todayKey,
       ),
-    [entries, activeProfileId, viewMonth.year, viewMonth.monthIndex, todayKey],
+    [entries, profileMeta, viewMonth.year, viewMonth.monthIndex, todayKey],
   );
 
   const monthPrefix = `${viewMonth.year}-${String(viewMonth.monthIndex + 1).padStart(2, '0')}-`;
@@ -77,15 +101,42 @@ export function HistoryPage({
     return Object.entries(entries)
       .filter(([dateKey, day]) => {
         if (!dateKey.startsWith(monthPrefix)) return false;
-        return habits.some((h) => day[h.id]?.completed || day[h.id]?.topic);
+        return Object.values(day).some(
+          (state) =>
+            state.completed ||
+            (typeof state.value === 'number' && state.value > 0) ||
+            Boolean(state.topic),
+        );
       })
       .sort(([a], [b]) => (a < b ? 1 : a > b ? -1 : 0));
-  }, [entries, monthPrefix, habits]);
+  }, [entries, monthPrefix]);
+
+  if (mode === 'us') {
+    return (
+      <div className="flex flex-col gap-4">
+        <HistoryModeSwitcher
+          activeMode="us"
+          names={names}
+          onChange={handleModeChange}
+        />
+        <TogetherView
+          data={data}
+          viewMonth={viewMonth}
+          todayMonth={todayMonth}
+          todayKey={todayKey}
+          onChangeMonth={setViewMonth}
+          onOpenProfileHistory={(profileId) => handleModeChange(profileId)}
+        />
+      </div>
+    );
+  }
 
   const accentDotFilled = config.accent === 'sage' ? 'bg-sage' : 'bg-clay';
   const accentText = config.accent === 'sage' ? 'text-sage' : 'text-clay';
   const accentRing =
-    config.accent === 'sage' ? 'border-sage/70 bg-sage-soft/50' : 'border-clay/70 bg-clay-soft/50';
+    config.accent === 'sage'
+      ? 'border-sage/70 bg-sage-soft/50'
+      : 'border-clay/70 bg-clay-soft/50';
   const accentBadge =
     config.accent === 'sage'
       ? 'bg-sage-soft text-sage border-sage-border'
@@ -93,16 +144,16 @@ export function HistoryPage({
 
   return (
     <div className="flex flex-col gap-4">
-      <ProfileSwitcher
-        activeProfileId={activeProfileId}
-        names={profileNames}
-        onChange={onProfileChange}
+      <HistoryModeSwitcher
+        activeMode={activeProfileId}
+        names={names}
+        onChange={handleModeChange}
       />
 
       <ProfileSummaryStrip summary={summary} accent={config.accent} />
 
       <section
-        aria-label={`${profileNames[activeProfileId]}'s monthly history`}
+        aria-label={`${names[activeProfileId]}'s monthly history`}
         className="rounded-[var(--radius-card)] border border-hairline bg-ivory p-3.5 shadow-[var(--shadow-card)] sm:p-4"
       >
         <div className="mb-3 flex items-center justify-between gap-2">
@@ -175,17 +226,16 @@ export function HistoryPage({
             const isToday = cell.dateKey === todayKey;
             const isFuture = cell.dateKey > todayKey;
             const day = entries[cell.dateKey];
-            const completedCount = config.habits.filter(
-              (habit) => day?.[habit.id]?.completed,
-            ).length;
+            const metCount = getDayMetCount(activeHabits, day);
+            const score = getDayScore(activeHabits, day);
 
             return (
               <button
                 key={cell.dateKey}
                 type="button"
                 disabled={isFuture}
-                onClick={() => onSelectDate(cell.dateKey)}
-                aria-label={`${formatDisplayDate(cell.dateKey)}, ${completedCount} of ${config.habits.length} done`}
+                onClick={() => onSelectDate(activeProfileId, cell.dateKey)}
+                aria-label={`${formatDisplayDate(cell.dateKey)}, ${metCount} of ${activeHabits.length} done`}
                 className={[
                   'flex min-h-[46px] cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border px-0.5 py-1 text-xs font-medium tabular-nums transition-colors focus-visible:ring-2 focus-visible:ring-ink/30 focus-visible:outline-none',
                   isToday
@@ -197,49 +247,90 @@ export function HistoryPage({
                 ].join(' ')}
               >
                 <span>{cell.dayOfMonth}</span>
-                <span className="flex items-center gap-[3px]" aria-hidden="true">
-                  {config.habits.map((habit) => {
-                    const done = Boolean(day?.[habit.id]?.completed);
-                    return (
-                      <span
-                        key={habit.id}
-                        className={[
-                          'h-1.5 w-1.5 rounded-full transition-colors',
-                          done
-                            ? accentDotFilled
-                            : isFuture
-                              ? 'bg-hairline/60'
-                              : 'bg-hairline-strong/80',
-                        ].join(' ')}
-                      />
-                    );
-                  })}
-                </span>
+                {activeHabits.length <= 5 ? (
+                  <span className="flex items-center gap-[3px]" aria-hidden="true">
+                    {activeHabits.map((habit) => {
+                      const done = isHabitMet(habit, day?.[habit.id]);
+                      const val = day?.[habit.id]?.value;
+                      const partial =
+                        !done &&
+                        habit.mode === 'target' &&
+                        typeof val === 'number' &&
+                        val > 0 &&
+                        habit.target &&
+                        habit.target > 0
+                          ? val / habit.target
+                          : 0;
+                      return (
+                        <span
+                          key={habit.id}
+                          style={
+                            partial > 0
+                              ? getIntensityColor(partial, config.accent)
+                              : undefined
+                          }
+                          className={[
+                            'h-1.5 w-1.5 rounded-full transition-colors',
+                            done
+                              ? accentDotFilled
+                              : partial > 0
+                                ? ''
+                                : isFuture
+                                  ? 'bg-hairline/60'
+                                  : 'bg-hairline-strong/80',
+                          ].join(' ')}
+                        />
+                      );
+                    })}
+                  </span>
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    style={
+                      score > 0
+                        ? getIntensityColor(score, config.accent)
+                        : undefined
+                    }
+                    className={[
+                      'rounded-full px-1.5 text-[9px] leading-tight font-semibold',
+                      score > 0
+                        ? score >= 0.65
+                          ? 'text-ivory'
+                          : 'text-ink'
+                        : 'text-ink-subtle/60',
+                    ].join(' ')}
+                  >
+                    {metCount}/{activeHabits.length}
+                  </span>
+                )}
               </button>
             );
           })}
         </div>
 
         <p className="mt-3 text-center text-[11px] text-ink-subtle">
-          Tap any day to view or update its check-in · {config.habits.length} dots per day
+          Tap any day to view or update its check-in ·{' '}
+          {activeHabits.length <= 5
+            ? `${activeHabits.length} dots per day`
+            : `${activeHabits.length} active habits`}
         </p>
       </section>
 
       <ActivityHeatmap
         profileId={activeProfileId}
-        accent={config.accent}
-        entries={entries}
-        todayKey={todayKey}
-        onSelectDate={onSelectDate}
-      />
-
-      <ConsistencySection
-        profileId={activeProfileId}
         profileMeta={profileMeta}
         accent={config.accent}
         entries={entries}
         todayKey={todayKey}
-        onSelectDate={onSelectDate}
+        onSelectDate={(dateKey) => onSelectDate(activeProfileId, dateKey)}
+      />
+
+      <ConsistencySection
+        profileMeta={profileMeta}
+        accent={config.accent}
+        entries={entries}
+        todayKey={todayKey}
+        onSelectDate={(dateKey) => onSelectDate(activeProfileId, dateKey)}
       />
 
       <section aria-label="Logged days this month" className="flex flex-col gap-2">
@@ -250,23 +341,36 @@ export function HistoryPage({
         {monthEntries.length === 0 ? (
           <div className="rounded-[var(--radius-card)] border border-dashed border-hairline-strong bg-ivory/60 px-4 py-6 text-center">
             <p className="text-sm text-ink-muted">
-              No habits logged for {profileNames[activeProfileId]} in this month yet.
+              No habits logged for {names[activeProfileId]} in this month yet.
             </p>
           </div>
         ) : (
           <div className="flex flex-col gap-2">
             {monthEntries.map(([dateKey, day]) => {
-              const completedHabits = habits.filter(
-                (habit) => day[habit.id]?.completed,
-              );
-              const topicHabit = habits.find((h) => h.hasTopic);
-              const topicText = topicHabit ? day[topicHabit.id]?.topic : undefined;
+              const metCount = getDayMetCount(activeHabits, day);
+              const items = Object.entries(day)
+                .map(([habitId, state]) => {
+                  const habit = getHabitById(profileMeta, habitId);
+                  const label =
+                    habit?.label ??
+                    profileMeta.habitLabels?.[habitId] ??
+                    formatDefaultHabitLabelFromId(habitId);
+                  const showPartial =
+                    habit?.mode === 'target' && typeof state.value === 'number' && state.value > 0;
+                  return { habitId, habit, label, state, showPartial };
+                })
+                .filter(
+                  (x) =>
+                    x.state.completed || x.showPartial || Boolean(x.state.topic),
+                );
+
+              const noteItems = items.filter((x) => Boolean(x.state.topic));
 
               return (
                 <button
                   key={dateKey}
                   type="button"
-                  onClick={() => onSelectDate(dateKey)}
+                  onClick={() => onSelectDate(activeProfileId, dateKey)}
                   className="group flex w-full cursor-pointer flex-col gap-1.5 rounded-[var(--radius-card)] border border-hairline bg-ivory px-4 py-3 text-left shadow-[var(--shadow-card)] transition-colors hover:border-hairline-strong focus-visible:ring-2 focus-visible:ring-ink/30 focus-visible:outline-none"
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -280,7 +384,7 @@ export function HistoryPage({
                     </span>
                     <span className="inline-flex items-center gap-1 text-xs text-ink-muted tabular-nums">
                       <span>
-                        {completedHabits.length} of {config.habits.length}
+                        {metCount} of {activeHabits.length}
                       </span>
                       <ArrowUpRight
                         className="h-3.5 w-3.5 text-ink-subtle transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
@@ -290,20 +394,31 @@ export function HistoryPage({
                   </div>
 
                   <div className="flex flex-wrap gap-1.5">
-                    {completedHabits.map((habit) => (
-                      <span
-                        key={habit.id}
-                        className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${accentBadge}`}
-                      >
-                        {habit.label}
-                      </span>
-                    ))}
+                    {items
+                      .filter((x) => x.state.completed || x.showPartial)
+                      .map((item) => (
+                        <span
+                          key={item.habitId}
+                          className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${accentBadge}`}
+                        >
+                          {item.label}
+                          {item.showPartial && item.habit
+                            ? ` · ${formatHabitValue(item.habit, item.state.value)}`
+                            : ''}
+                          {item.habit?.archived ? ' (archived)' : ''}
+                        </span>
+                      ))}
                   </div>
 
-                  {topicText && (
-                    <p className="mt-0.5 text-xs text-ink-muted">
-                      Topic: <span className="text-ink">{topicText}</span>
-                    </p>
+                  {noteItems.length > 0 && (
+                    <div className="mt-0.5 flex flex-col gap-0.5">
+                      {noteItems.map((note) => (
+                        <p key={note.habitId} className="text-xs text-ink-muted">
+                          {note.label}:{' '}
+                          <span className="text-ink">{note.state.topic}</span>
+                        </p>
+                      ))}
+                    </div>
                   )}
                 </button>
               );

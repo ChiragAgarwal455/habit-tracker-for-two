@@ -48,7 +48,7 @@ export function ProfileSummaryStrip({
           {summary.monthPercent}%
         </p>
         <p className="mt-0.5 text-[11px] text-ink-muted tabular-nums">
-          {summary.monthTicks}/{summary.monthPossibleTicks} ticks
+          {summary.monthTicks}/{summary.monthPossibleTicks} met
         </p>
       </div>
 
@@ -78,7 +78,9 @@ export function ProfileSummaryStrip({
           {summary.monthPerfectDays}
         </p>
         <p className="mt-0.5 text-[11px] text-ink-muted tabular-nums">
-          all 4 done
+          {summary.activeHabitCount > 0
+            ? `all ${summary.activeHabitCount} done`
+            : 'no habits'}
         </p>
       </div>
     </section>

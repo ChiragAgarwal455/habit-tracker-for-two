@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { NavLink, Route, Routes, useNavigate } from 'react-router-dom';
-import { AlertTriangle, BookOpen, Calendar, CheckSquare, Loader2, Settings, X } from 'lucide-react';
+import { AlertTriangle, FolderOpen, Calendar, CheckSquare, Loader2, Settings, X } from 'lucide-react';
 import { AuthGate } from './components/AuthGate';
 import { SyncBadge } from './components/SyncBadge';
 import { Toast } from './components/Toast';
@@ -16,7 +16,7 @@ import { TopicsPage } from './pages/TopicsPage';
 const NAV_ITEMS = [
   { to: '/', label: 'Today', icon: CheckSquare, end: true },
   { to: '/history', label: 'History', icon: Calendar, end: false },
-  { to: '/topics', label: 'Topics', icon: BookOpen, end: false },
+  { to: '/topics', label: 'Notes', icon: FolderOpen, end: false },
   { to: '/settings', label: 'Settings', icon: Settings, end: false },
 ] as const;
 
@@ -120,6 +120,15 @@ function TrackerShell({
                       completed,
                     )
                   }
+                  onValueChange={(habitId, value, options) =>
+                    tracker.setHabitValue(
+                      activeProfileId,
+                      selectedDate,
+                      habitId,
+                      value,
+                      options,
+                    )
+                  }
                   onTopicChange={(habitId, topic, options) =>
                     tracker.setHabitTopic(
                       activeProfileId,
@@ -136,13 +145,11 @@ function TrackerShell({
               path="/history"
               element={
                 <HistoryPage
-                  activeProfileId={activeProfileId}
-                  profileNames={profileNames}
-                  profileMeta={tracker.data.profiles[activeProfileId]}
-                  entries={tracker.data.entries[activeProfileId]}
+                  data={tracker.data}
                   onProfileChange={tracker.setActiveProfile}
-                  onSelectDate={(dateKey) => {
+                  onSelectDate={(profileId, dateKey) => {
                     tracker.flushPendingSave();
+                    tracker.setActiveProfile(profileId);
                     setSelectedDate(dateKey);
                     navigate('/');
                   }}
@@ -154,8 +161,9 @@ function TrackerShell({
               element={
                 <TopicsPage
                   data={tracker.data}
-                  onEditTopic={tracker.updateTopicByDate}
-                  onDeleteTopic={tracker.deleteTopicByDate}
+                  onProfileChange={tracker.setActiveProfile}
+                  onEditTopic={tracker.updateTopicEntry}
+                  onDeleteTopic={tracker.deleteTopicEntry}
                   onOpenDate={(profileId, dateKey) => {
                     tracker.flushPendingSave();
                     tracker.setActiveProfile(profileId);
@@ -179,7 +187,12 @@ function TrackerShell({
                   onUploadLocalToCloud={tracker.uploadLocalCacheToCloud}
                   onSignOut={onSignOut}
                   onUpdateProfileName={tracker.updateProfileName}
-                  onUpdateProfileHabits={tracker.updateProfileHabits}
+                  onAddHabit={tracker.addHabit}
+                  onUpdateHabit={tracker.updateHabit}
+                  onMoveHabit={tracker.moveHabit}
+                  onArchiveHabit={tracker.archiveHabit}
+                  onRestoreHabit={tracker.restoreHabit}
+                  onDeleteHabit={tracker.deleteHabit}
                   onExportBackup={tracker.markBackupExported}
                   onReplaceData={tracker.replaceData}
                   onNotify={(msg) => tracker.showToast(msg)}

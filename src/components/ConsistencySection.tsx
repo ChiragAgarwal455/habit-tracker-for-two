@@ -4,12 +4,12 @@ import {
   computeRollingDailyTicks,
 } from '../lib/consistency';
 import { formatDisplayDate, formatTopicDate } from '../lib/dates';
-import type { ProfileAccent, ProfileEntriesMap, ProfileId, ProfileMeta } from '../types/storage';
+import { getIntensityColor } from '../lib/progress';
+import type { ProfileAccent, ProfileEntriesMap, ProfileMeta } from '../types/storage';
 
 type MatrixRange = 7 | 28;
 
 interface ConsistencySectionProps {
-  profileId: ProfileId;
   profileMeta: ProfileMeta;
   accent: ProfileAccent;
   entries: ProfileEntriesMap;
@@ -18,7 +18,6 @@ interface ConsistencySectionProps {
 }
 
 export function ConsistencySection({
-  profileId,
   profileMeta,
   accent,
   entries,
@@ -28,16 +27,15 @@ export function ConsistencySection({
   const [range, setRange] = useState<MatrixRange>(28);
 
   const stats = useMemo(
-    () => computeProfileConsistency(entries, profileId, todayKey, profileMeta),
-    [entries, profileId, todayKey, profileMeta],
+    () => computeProfileConsistency(entries, profileMeta, todayKey),
+    [entries, profileMeta, todayKey],
   );
 
   const dailyTicks = useMemo(
-    () => computeRollingDailyTicks(entries, profileId, range, todayKey),
-    [entries, profileId, range, todayKey],
+    () => computeRollingDailyTicks(entries, profileMeta, range, todayKey),
+    [entries, profileMeta, range, todayKey],
   );
 
-  const filledPipClass = accent === 'sage' ? 'bg-sage' : 'bg-clay';
   const milestoneClass =
     accent === 'sage'
       ? 'border-sage-border bg-sage-soft text-sage'
@@ -48,7 +46,9 @@ export function ConsistencySection({
       : 'bg-ivory text-clay shadow-[0_1px_2px_rgba(38,34,31,0.06)]';
 
   const startLabel =
-    dailyTicks.length > 0 ? formatDisplayDate(dailyTicks[0].dateKey).replace(/^[A-Za-z]+,\s*/, '') : '';
+    dailyTicks.length > 0
+      ? formatDisplayDate(dailyTicks[0].dateKey).replace(/^[A-Za-z]+,\s*/, '')
+      : '';
   const endLabel =
     dailyTicks.length > 0
       ? formatDisplayDate(dailyTicks[dailyTicks.length - 1].dateKey).replace(/^[A-Za-z]+,\s*/, '')
@@ -65,7 +65,7 @@ export function ConsistencySection({
             Habit rhythm
           </h3>
           <p className="mt-0.5 text-[11px] text-ink-subtle">
-            Last {range} days · 1-day grace streak
+            Last {range} days · proportional shade · 1-day grace streak
           </p>
         </div>
 
@@ -92,126 +92,136 @@ export function ConsistencySection({
         </div>
       </div>
 
-      {/* Slim daily tick bar strip (0..4 habits completed each day) */}
-      <div className="mb-3.5 border-b border-hairline/80 pb-3">
-        <div
-          aria-label={`Daily completions over last ${range} days`}
-          className="flex h-10 items-end gap-[3px]"
-        >
-          {dailyTicks.map((slot) => {
-            const heightPct = slot.count > 0 ? Math.max(18, (slot.count / 4) * 100) : 8;
-            return (
-              <button
-                key={slot.dateKey}
-                type="button"
-                onClick={() => onSelectDate?.(slot.dateKey)}
-                title={`${formatTopicDate(slot.dateKey)}: ${slot.count} of 4 done`}
-                aria-label={`${formatTopicDate(slot.dateKey)}: ${slot.count} of 4 done`}
-                className="flex h-full flex-1 cursor-pointer items-end focus-visible:outline-none"
-              >
-                <span
-                  style={{ height: `${heightPct}%` }}
-                  className={[
-                    'w-full rounded-t-[3px] transition-all duration-150',
-                    slot.count > 0 ? filledPipClass : 'bg-hairline-strong/45',
-                  ].join(' ')}
-                />
-              </button>
-            );
-          })}
-        </div>
-        <div className="mt-1 flex items-center justify-between text-[10px] text-ink-subtle tabular-nums">
-          <span>{startLabel}</span>
-          <span>{endLabel}</span>
-        </div>
-      </div>
-
-      <ul className="divide-y divide-hairline/75">
-        {stats.map((item) => {
-          const slots = range === 7 ? item.last7 : item.last28;
-          const windowCount = range === 7 ? item.rolling7Count : item.rolling28Count;
-
-          return (
-            <li
-              key={item.habitId}
-              className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0"
+      {stats.length === 0 ? (
+        <p className="py-4 text-center text-xs text-ink-muted">
+          No active habits yet. Add habits in Settings to track rhythm here.
+        </p>
+      ) : (
+        <>
+          <div className="mb-3.5 border-b border-hairline/80 pb-3">
+            <div
+              aria-label={`Daily completions over last ${range} days`}
+              className="flex h-10 items-end gap-[3px]"
             >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                  <span className="truncate text-sm font-medium text-ink">
-                    {item.label}
-                  </span>
-                  {item.milestone !== null && (
+              {dailyTicks.map((slot) => {
+                const heightPct = slot.score > 0 ? Math.max(16, Math.round(slot.score * 100)) : 8;
+                const pct = Math.round(slot.score * 100);
+                return (
+                  <button
+                    key={slot.dateKey}
+                    type="button"
+                    onClick={() => onSelectDate?.(slot.dateKey)}
+                    title={`${formatTopicDate(slot.dateKey)}: ${pct}% (${slot.metCount}/${slot.totalCount} met)`}
+                    aria-label={`${formatTopicDate(slot.dateKey)}: ${pct}%`}
+                    className="flex h-full flex-1 cursor-pointer items-end focus-visible:outline-none"
+                  >
                     <span
-                      className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-medium tabular-nums ${milestoneClass}`}
+                      style={{
+                        height: `${heightPct}%`,
+                        backgroundColor:
+                          slot.score > 0
+                            ? getIntensityColor(slot.score, accent).backgroundColor
+                            : undefined,
+                      }}
+                      className={[
+                        'w-full rounded-t-[3px] transition-all duration-150',
+                        slot.score > 0 ? '' : 'bg-hairline-strong/45',
+                      ].join(' ')}
+                    />
+                  </button>
+                );
+              })}
+            </div>
+            <div className="mt-1 flex items-center justify-between text-[10px] text-ink-subtle tabular-nums">
+              <span>{startLabel}</span>
+              <span>{endLabel}</span>
+            </div>
+          </div>
+
+          <ul className="divide-y divide-hairline/75">
+            {stats.map((item) => {
+              const slots = range === 7 ? item.last7 : item.last28;
+              const windowCount = range === 7 ? item.rolling7Count : item.rolling28Count;
+
+              return (
+                <li
+                  key={item.habitId}
+                  className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <span className="truncate text-sm font-medium text-ink">
+                        {item.label}
+                      </span>
+                      {item.milestone !== null && (
+                        <span
+                          className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-medium tabular-nums ${milestoneClass}`}
+                        >
+                          {item.milestone}-day mark
+                        </span>
+                      )}
+                    </div>
+
+                    <span
+                      className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold tabular-nums"
+                      title={
+                        item.gentleRunDays > 0
+                          ? `${item.gentleRunDays}-day gentle streak${item.usedGraceDay ? ' (includes 1-day grace)' : ''}`
+                          : 'No active streak'
+                      }
                     >
-                      {item.milestone}-day mark
+                      {item.gentleRunDays > 0 ? (
+                        <>
+                          <span className="text-ink">{item.gentleRunDays}</span>
+                          <span aria-hidden="true">🔥</span>
+                        </>
+                      ) : (
+                        <span className="font-normal text-ink-subtle">—</span>
+                      )}
                     </span>
-                  )}
-                </div>
+                  </div>
 
-                <span
-                  className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold tabular-nums"
-                  title={
-                    item.gentleRunDays > 0
-                      ? `${item.gentleRunDays}-day gentle streak${item.usedGraceDay ? ' (includes 1-day grace)' : ''}`
-                      : 'No active streak'
-                  }
-                >
-                  {item.gentleRunDays > 0 ? (
-                    <>
-                      <span className="text-ink">{item.gentleRunDays}</span>
-                      <span aria-hidden="true">🔥</span>
-                    </>
+                  {range === 7 ? (
+                    <div
+                      className="grid grid-cols-7 gap-1.5"
+                      aria-label={`${item.label}: ${windowCount} of last 7 days`}
+                    >
+                      {slots.map((slot) => (
+                        <span
+                          key={slot.dateKey}
+                          title={`${formatDisplayDate(slot.dateKey)}: ${Math.round(slot.progress * 100)}%`}
+                          style={getIntensityColor(slot.progress, accent)}
+                          className="h-3.5 rounded-[5px] border transition-colors"
+                        />
+                      ))}
+                    </div>
                   ) : (
-                    <span className="font-normal text-ink-subtle">—</span>
+                    <div
+                      className="grid grid-cols-14 gap-[3px] sm:grid-cols-28"
+                      aria-label={`${item.label}: ${windowCount} of last 28 days`}
+                    >
+                      {slots.map((slot) => (
+                        <span
+                          key={slot.dateKey}
+                          title={`${formatDisplayDate(slot.dateKey)}: ${Math.round(slot.progress * 100)}%`}
+                          style={getIntensityColor(slot.progress, accent)}
+                          className="aspect-square w-full rounded-[3px] border transition-colors"
+                        />
+                      ))}
+                    </div>
                   )}
-                </span>
-              </div>
 
-              {range === 7 ? (
-                <div
-                  className="grid grid-cols-7 gap-1.5"
-                  aria-label={`${item.label}: ${windowCount} of last 7 days`}
-                >
-                  {slots.map((slot) => (
-                    <span
-                      key={slot.dateKey}
-                      title={`${formatDisplayDate(slot.dateKey)}: ${slot.done ? 'Done' : 'Not logged'}`}
-                      className={[
-                        'h-3.5 rounded-[5px] transition-colors',
-                        slot.done ? filledPipClass : 'bg-hairline-strong/45',
-                      ].join(' ')}
-                    />
-                  ))}
-                </div>
-              ) : (
-                <div
-                  className="grid grid-cols-14 gap-[3px] sm:grid-cols-28"
-                  aria-label={`${item.label}: ${windowCount} of last 28 days`}
-                >
-                  {slots.map((slot) => (
-                    <span
-                      key={slot.dateKey}
-                      title={`${formatDisplayDate(slot.dateKey)}: ${slot.done ? 'Done' : 'Not logged'}`}
-                      className={[
-                        'aspect-square w-full rounded-[3px] transition-colors',
-                        slot.done ? filledPipClass : 'bg-hairline-strong/45',
-                      ].join(' ')}
-                    />
-                  ))}
-                </div>
-              )}
-
-              <p className="text-[11px] text-ink-muted tabular-nums">
-                {windowCount}/{range} days · best run {item.bestRunDays} ·{' '}
-                {item.totalDays} {item.totalDays === 1 ? 'day' : 'days'} total
-                {item.usedGraceDay && item.gentleRunDays > 0 ? ' · grace active' : ''}
-              </p>
-            </li>
-          );
-        })}
-      </ul>
+                  <p className="text-[11px] text-ink-muted tabular-nums">
+                    {windowCount}/{range} days · best run {item.bestRunDays} ·{' '}
+                    {item.totalDays} {item.totalDays === 1 ? 'day' : 'days'} total
+                    {item.usedGraceDay && item.gentleRunDays > 0 ? ' · grace active' : ''}
+                  </p>
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
     </section>
   );
 }

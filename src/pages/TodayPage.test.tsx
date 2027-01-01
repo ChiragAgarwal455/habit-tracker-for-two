@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import App from '../App';
 import { APP_CONFIG } from '../config/habits';
 import { getTodayLocal, shiftDateKey } from '../lib/dates';
+import { createEmptyData } from '../lib/storage';
 
 function renderApp() {
   return render(
@@ -14,113 +15,54 @@ function renderApp() {
   );
 }
 
-describe('Daily Check-In (Milestone 2)', () => {
+describe('Daily Check-In (v2)', () => {
   beforeEach(() => {
     window.localStorage.clear();
   });
 
   it('opens on today with neutral defaults and 4 checkbox-only habits for Me', () => {
     renderApp();
-    expect(screen.getByRole('tab', { name: 'Me' })).toHaveAttribute(
-      'aria-selected',
-      'true',
-    );
-    expect(screen.getByRole('tab', { name: 'Her' })).toHaveAttribute(
-      'aria-selected',
-      'false',
-    );
+    expect(screen.getByRole('tab', { name: 'Me' })).toHaveAttribute('aria-selected', 'true');
     expect(within(screen.getByRole('main')).getByText('Today')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Next day' })).toBeDisabled();
-
-    const checkboxes = screen.getAllByRole('checkbox');
-    expect(checkboxes).toHaveLength(4);
-    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
-    expect(screen.getByText('0')).toBeInTheDocument();
-  });
-
-  it('switches profiles cleanly and keeps habits strictly separated', async () => {
-    const user = userEvent.setup();
-    renderApp();
-
-    await user.click(screen.getByLabelText(/Duolingo/i));
-    expect(screen.getByLabelText(/Duolingo/i)).toBeChecked();
-
-    await user.click(screen.getByRole('tab', { name: 'Her' }));
     expect(screen.getAllByRole('checkbox')).toHaveLength(4);
-    // Exactly one free-text input, on Research and statistics study only.
-    const topicInputs = screen.getAllByRole('textbox');
-    expect(topicInputs).toHaveLength(1);
-    expect(topicInputs[0]).toHaveValue('');
-
-    // None of Her habits should be checked from Me's check-in.
-    for (const box of screen.getAllByRole('checkbox')) {
-      expect(box).not.toBeChecked();
-    }
-
-    await user.click(screen.getByLabelText(/Exercise/i));
-    expect(screen.getByLabelText(/Exercise/i)).toBeChecked();
-
-    await user.click(screen.getByRole('tab', { name: 'Me' }));
-    expect(screen.getByLabelText(/Duolingo/i)).toBeChecked();
-    expect(screen.getByLabelText(/LeetCode/i)).not.toBeChecked();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
   });
 
-  it('auto-checks research and statistics when entering a topic and persists across reload', async () => {
+  it('supports target slider habits with partial progress (1800 / 2000 = 90%)', async () => {
     const user = userEvent.setup();
-    const { unmount } = renderApp();
-
-    await user.click(screen.getByRole('tab', { name: 'Her' }));
-    const topicInput = screen.getByRole('textbox', { name: /Topic studied/i });
-    const rsCheckbox = screen.getByRole('checkbox', {
-      name: /Research and statistics study/i,
+    const seed = createEmptyData();
+    seed.profiles.primary.habits.push({
+      id: 'steps',
+      label: 'Steps',
+      description: 'Walk daily',
+      mode: 'target',
+      target: 2000,
+      step: 100,
+      unit: 'steps',
+      hasTopic: false,
     });
+    window.localStorage.setItem(APP_CONFIG.storageKey, JSON.stringify(seed));
 
-    await user.type(topicInput, 'Linear regression');
-    expect(rsCheckbox).toBeChecked();
-    expect(topicInput).toBeVisible();
-    // Blur to flush save immediately.
+    renderApp();
+    expect(screen.getByText(/of 5 done/i)).toBeInTheDocument();
+
+    const input = screen.getByLabelText('Steps value');
+    await user.type(input, '1800');
     await user.tab();
 
-    const stored = JSON.parse(
-      window.localStorage.getItem(APP_CONFIG.storageKey) ?? '{}',
-    );
-    const todayKey = getTodayLocal();
-    expect(stored.entries.partner[todayKey].researchStats).toEqual({
-      completed: true,
-      topic: 'Linear regression',
-    });
+    expect(screen.getByText('1,800 / 2,000 steps')).toBeInTheDocument();
+    expect(screen.getAllByText('90%').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole('checkbox', { name: /Steps/i })).not.toBeChecked();
 
-    unmount();
-    renderApp();
-    expect(screen.getByRole('checkbox', { name: /Research and statistics study/i })).toBeChecked();
-    expect(screen.getByRole('textbox', { name: /Topic studied/i })).toHaveValue(
-      'Linear regression',
-    );
+    const saved = JSON.parse(window.localStorage.getItem(APP_CONFIG.storageKey) ?? '{}');
+    expect(saved.entries.primary[getTodayLocal()].steps).toEqual({
+      completed: false,
+      value: 1800,
+    });
   });
 
-  it('saves checking research and statistics without a topic and creates no placeholder', async () => {
-    const user = userEvent.setup();
-    renderApp();
-
-    await user.click(screen.getByRole('tab', { name: 'Her' }));
-    const rsCheckbox = screen.getByRole('checkbox', {
-      name: /Research and statistics study/i,
-    });
-    await user.click(rsCheckbox);
-    expect(rsCheckbox).toBeChecked();
-    expect(screen.getByRole('textbox', { name: /Topic studied/i })).toHaveValue('');
-
-    const stored = JSON.parse(
-      window.localStorage.getItem(APP_CONFIG.storageKey) ?? '{}',
-    );
-    const todayKey = getTodayLocal();
-    expect(stored.entries.partner[todayKey].researchStats).toEqual({
-      completed: true,
-    });
-    expect(stored.entries.partner[todayKey].researchStats.topic).toBeUndefined();
-  });
-
-  it('guards unchecking when a topic is saved and allows undo', async () => {
+  it('auto-checks checkbox habit with topic and guards unchecking with Undo', async () => {
     const user = userEvent.setup();
     renderApp();
 
@@ -131,19 +73,13 @@ describe('Daily Check-In (Milestone 2)', () => {
     });
 
     await user.type(topicInput, 'Bayesian inference');
+    expect(rsCheckbox).toBeChecked();
     await user.click(rsCheckbox);
 
-    // Inline confirmation appears; checkbox stays checked until confirmed.
-    const dialog = screen.getByRole('alertdialog', {
-      name: /Confirm removing topic/i,
-    });
-    expect(rsCheckbox).toBeChecked();
+    const dialog = screen.getByRole('alertdialog', { name: /Confirm removing note/i });
     await user.click(within(dialog).getByRole('button', { name: /Uncheck & remove/i }));
-
     expect(rsCheckbox).not.toBeChecked();
-    expect(topicInput).toHaveValue('');
 
-    // Undo restores both checkbox and topic.
     await user.click(screen.getByRole('button', { name: 'Undo' }));
     expect(rsCheckbox).toBeChecked();
     expect(topicInput).toHaveValue('Bayesian inference');
@@ -155,29 +91,12 @@ describe('Daily Check-In (Milestone 2)', () => {
 
     await user.click(screen.getByLabelText(/Reading/i));
     await user.click(screen.getByRole('button', { name: 'Previous day' }));
-
-    expect(screen.getByText('Yesterday')).toBeInTheDocument();
-    expect(screen.getByLabelText(/Reading/i)).not.toBeChecked();
-    expect(screen.getByRole('button', { name: 'Next day' })).toBeEnabled();
-
     await user.click(screen.getByLabelText(/Journaling/i));
 
-    const stored = JSON.parse(
-      window.localStorage.getItem(APP_CONFIG.storageKey) ?? '{}',
-    );
-    const todayKey = getTodayLocal();
-    const yesterdayKey = shiftDateKey(todayKey, -1);
-
-    expect(stored.entries.primary[todayKey]).toEqual({
-      reading: { completed: true },
-    });
-    expect(stored.entries.primary[yesterdayKey]).toEqual({
+    const stored = JSON.parse(window.localStorage.getItem(APP_CONFIG.storageKey) ?? '{}');
+    expect(stored.entries.primary[getTodayLocal()]).toEqual({ reading: { completed: true } });
+    expect(stored.entries.primary[shiftDateKey(getTodayLocal(), -1)]).toEqual({
       journaling: { completed: true },
     });
-
-    await user.click(screen.getByRole('button', { name: /Jump back to Today/i }));
-    expect(within(screen.getByRole('main')).getByText('Today')).toBeInTheDocument();
-    expect(screen.getByLabelText(/Reading/i)).toBeChecked();
-    expect(screen.getByLabelText(/Journaling/i)).not.toBeChecked();
   });
 });

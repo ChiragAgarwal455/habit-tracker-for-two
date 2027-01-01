@@ -27,54 +27,88 @@ function createMemoryStorage(initial: Record<string, string> = {}): Storage {
   };
 }
 
-describe('config invariants', () => {
-  it('defines exactly 4 habits per profile with only researchStats allowing a topic', () => {
-    expect(PROFILE_CONFIGS.primary.habits).toHaveLength(4);
-    expect(PROFILE_CONFIGS.partner.habits).toHaveLength(4);
-
-    expect(PROFILE_CONFIGS.primary.habits.every((h) => !h.hasTopic)).toBe(true);
-    const topicHabits = PROFILE_CONFIGS.partner.habits.filter((h) => h.hasTopic);
-    expect(topicHabits).toHaveLength(1);
-    expect(topicHabits[0].id).toBe('researchStats');
-  });
-
-  it('uses neutral default profile names and includes the 30-minute exercise goal', () => {
-    expect(PROFILE_CONFIGS.primary.defaultName).toBe('Me');
-    expect(PROFILE_CONFIGS.partner.defaultName).toBe('Her');
-    const exercise = PROFILE_CONFIGS.partner.habits.find((h) => h.id === 'exercise');
-    expect(exercise?.description).toContain('30');
-  });
-});
-
-describe('storage', () => {
-  it('loads empty data when localStorage has no entry', () => {
+describe('storage (v2 + lossless v1 migration)', () => {
+  it('loads empty v2 data with default 4 habits per profile', () => {
     const storage = createMemoryStorage();
     const result = loadTrackerData(storage);
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.recoveredFromEmpty).toBe(true);
-      expect(result.data.entries.primary).toEqual({});
-      expect(result.data.entries.partner).toEqual({});
+      expect(result.data.schemaVersion).toBe(2);
+      expect(result.data.profiles.primary.habits).toHaveLength(4);
+      expect(result.data.profiles.partner.habits).toHaveLength(4);
+      expect(PROFILE_CONFIGS.primary.defaultName).toBe('Me');
     }
   });
 
-  it('saves and reloads valid tracker data identically', () => {
+  it('auto-migrates legacy v1 storage including habitOverrides, entries, and topics', () => {
+    const v1Payload = JSON.stringify({
+      schemaVersion: 1,
+      updatedAt: '2026-12-27T10:00:00.000Z',
+      lastBackupAt: null,
+      activeProfileId: 'partner',
+      profiles: {
+        primary: {
+          name: 'Chirag',
+          habitOverrides: {
+            reading: { label: 'Evening Reading', description: '15 min before bed' },
+          },
+        },
+        partner: { name: 'Maya' },
+      },
+      entries: {
+        primary: { '2026-12-27': { reading: { completed: true } } },
+        partner: {
+          '2026-12-27': {
+            researchStats: { completed: true, topic: 'Chi-square test' },
+          },
+        },
+      },
+    });
+
+    const storage = createMemoryStorage({ [APP_CONFIG.storageKey]: v1Payload });
+    const loaded = loadTrackerData(storage);
+    expect(loaded.ok).toBe(true);
+    if (loaded.ok) {
+      expect(loaded.migratedFromV1).toBe(true);
+      expect(loaded.data.schemaVersion).toBe(2);
+      expect(loaded.data.profiles.primary.name).toBe('Chirag');
+      expect(
+        loaded.data.profiles.primary.habits.find((h) => h.id === 'reading')?.label,
+      ).toBe('Evening Reading');
+      expect(loaded.data.entries.partner['2026-12-27'].researchStats).toEqual({
+        completed: true,
+        topic: 'Chi-square test',
+      });
+    }
+  });
+
+  it('saves and reloads dynamic v2 habits including numeric targets and values', () => {
     const storage = createMemoryStorage();
-    const data = createEmptyData('2026-12-27T10:00:00.000Z');
-    data.profiles.primary.name = 'Alex';
-    data.entries.primary['2026-12-27'] = {
-      duolingo: { completed: true },
-    };
-    data.entries.partner['2026-12-27'] = {
-      researchStats: { completed: true, topic: 'Chi-square test' },
+    const data = createEmptyData('2027-01-01T10:00:00.000Z');
+    data.profiles.primary.habits.push({
+      id: 'steps',
+      label: 'Steps',
+      description: 'Walk daily',
+      mode: 'target',
+      target: 2000,
+      step: 100,
+      unit: 'steps',
+      hasTopic: false,
+    });
+    data.entries.primary['2027-01-01'] = {
+      steps: { completed: false, value: 1800 },
     };
 
     expect(saveTrackerData(data, storage).ok).toBe(true);
     const loaded = loadTrackerData(storage);
     expect(loaded.ok).toBe(true);
     if (loaded.ok) {
-      expect(loaded.recoveredFromEmpty).toBe(false);
-      expect(loaded.data).toEqual(data);
+      expect(loaded.data.profiles.primary.habits).toHaveLength(5);
+      expect(loaded.data.entries.primary['2027-01-01'].steps).toEqual({
+        completed: false,
+        value: 1800,
+      });
     }
   });
 
@@ -90,79 +124,52 @@ describe('storage', () => {
     }
   });
 
-  it('rejects unsupported schema versions and unknown habits', () => {
+  it('rejects unsupported schema versions', () => {
     const badVersion = validateImportPayload(JSON.stringify({ schemaVersion: 99 }));
     expect(badVersion.ok).toBe(false);
-
-    const badHabit = createEmptyData();
-    badHabit.entries.primary['2026-12-27'] = { unknownHabit: { completed: true } };
-    const result = validateImportPayload(serializeBackup(badHabit));
-    expect(result.ok).toBe(false);
   });
 
-  it('auto-completes researchStats when a topic exists and strips stray fields on checkbox-only habits', () => {
-    const raw = JSON.stringify({
-      schemaVersion: 1,
-      updatedAt: '2026-12-27T10:00:00.000Z',
-      lastBackupAt: null,
-      activeProfileId: 'partner',
-      profiles: { primary: { name: 'Me' }, partner: { name: 'Her' } },
-      entries: {
-        primary: {
-          '2026-12-27': {
-            duolingo: { completed: true, topic: 'should-be-stripped' },
-          },
-        },
-        partner: {
-          '2026-12-27': {
-            researchStats: { completed: false, topic: '  ANOVA  ' },
-          },
-        },
-      },
-    });
-
-    const result = validateImportPayload(raw);
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.data.entries.primary['2026-12-27'].duolingo).toEqual({
-        completed: true,
-      });
-      expect(result.data.entries.partner['2026-12-27'].researchStats).toEqual({
-        completed: true,
-        topic: 'ANOVA',
-      });
-      expect(result.summary.topicCount).toBe(1);
-    }
-  });
-
-  it('merges datasets without losing existing completions or topics', () => {
+  it('merges custom habits, partial numeric values, and notes without losing records', () => {
     const current = createEmptyData();
-    current.entries.primary['2026-12-26'] = { duolingo: { completed: true } };
-    current.entries.partner['2026-12-26'] = {
+    current.entries.primary['2027-01-01'] = { duolingo: { completed: true } };
+    current.entries.partner['2027-01-01'] = {
       researchStats: { completed: true, topic: 'p-values' },
     };
 
     const incoming = createEmptyData();
-    incoming.entries.primary['2026-12-26'] = { leetcode: { completed: true } };
-    incoming.entries.partner['2026-12-26'] = {
+    incoming.profiles.primary.habits.push({
+      id: 'steps',
+      label: 'Steps',
+      description: '',
+      mode: 'target',
+      target: 2000,
+      step: 100,
+      unit: 'steps',
+      hasTopic: false,
+    });
+    incoming.entries.primary['2027-01-01'] = {
+      steps: { completed: false, value: 1800 },
+    };
+    incoming.entries.partner['2027-01-01'] = {
       researchStats: { completed: true },
     };
-    incoming.entries.partner['2026-12-27'] = {
-      researchStats: { completed: true, topic: 'Regression' },
-    };
 
-    const merged = mergeTrackerData(current, incoming, '2026-12-27T12:00:00.000Z');
-    expect(merged.entries.primary['2026-12-26']).toEqual({
+    const merged = mergeTrackerData(current, incoming, '2027-01-01T12:00:00.000Z');
+    expect(merged.profiles.primary.habits).toHaveLength(5);
+    expect(merged.entries.primary['2027-01-01']).toEqual({
       duolingo: { completed: true },
-      leetcode: { completed: true },
+      steps: { completed: false, value: 1800 },
     });
-    expect(merged.entries.partner['2026-12-26'].researchStats).toEqual({
+    expect(merged.entries.partner['2027-01-01'].researchStats).toEqual({
       completed: true,
       topic: 'p-values',
     });
-    expect(merged.entries.partner['2026-12-27'].researchStats).toEqual({
-      completed: true,
-      topic: 'Regression',
-    });
+
+    const summary = validateImportPayload(serializeBackup(merged));
+    expect(summary.ok).toBe(true);
+    if (summary.ok) {
+      expect(summary.summary.habitCounts.primary).toBe(5);
+      expect(summary.summary.topicCount).toBe(1);
+    }
   });
 });

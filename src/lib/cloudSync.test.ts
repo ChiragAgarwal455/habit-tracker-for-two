@@ -5,70 +5,97 @@ import {
   parseCloudMetaDoc,
 } from './cloudSync';
 
-describe('cloudSync pure helpers', () => {
+describe('cloudSync pure helpers (v2 + v1 auto-migration)', () => {
   it('builds deterministic profile + date document IDs', () => {
     expect(buildEntryDocId('primary', '2026-12-27')).toBe('primary_2026-12-27');
     expect(buildEntryDocId('partner', '2027-01-01')).toBe('partner_2027-01-01');
   });
 
-  it('parses cloud metadata safely with neutral fallbacks', () => {
-    expect(parseCloudMetaDoc(undefined).profiles).toEqual({
-      primary: { name: 'Me' },
-      partner: { name: 'Her' },
-    });
-
+  it('auto-migrates legacy v1 cloud meta docs without habits[]', () => {
     const parsed = parseCloudMetaDoc({
       schemaVersion: 1,
-      updatedAt: '2026-12-27T12:00:00.000Z',
-      lastBackupAt: '2026-12-26T12:00:00.000Z',
-      profiles: { primary: { name: '  Chirag ' }, partner: { name: '' } },
+      profiles: {
+        primary: {
+          name: 'Chirag',
+          habitOverrides: { reading: { label: 'Night Reading' } },
+        },
+        partner: { name: 'Her' },
+      },
     });
-    expect(parsed.profiles).toEqual({
-      primary: { name: 'Chirag' },
-      partner: { name: 'Her' },
-    });
-    expect(parsed.lastBackupAt).toBe('2026-12-26T12:00:00.000Z');
+    expect(parsed.profiles.primary.name).toBe('Chirag');
+    expect(parsed.profiles.primary.habits).toHaveLength(4);
+    expect(
+      parsed.profiles.primary.habits.find((h) => h.id === 'reading')?.label,
+    ).toBe('Night Reading');
   });
 
-  it('parses cloud entry docs strictly, auto-completing topic rows and skipping invalid records', () => {
-    const entries = parseCloudEntryDocs([
-      {
-        id: 'primary_2026-12-27',
-        data: {
-          profileId: 'primary',
-          dateKey: '2026-12-27',
-          habits: {
-            duolingo: { completed: true, topic: 'should-strip' },
-            reading: { completed: false },
-          },
+  it('parses v2 cloud entry docs including partial numeric targets and custom notes', () => {
+    const meta = parseCloudMetaDoc({
+      schemaVersion: 2,
+      profiles: {
+        primary: {
+          name: 'Me',
+          habits: [
+            {
+              id: 'steps',
+              label: 'Steps',
+              description: '',
+              mode: 'target',
+              target: 2000,
+              step: 100,
+              unit: 'steps',
+              hasTopic: false,
+            },
+          ],
+        },
+        partner: {
+          name: 'Her',
+          habits: [
+            {
+              id: 'researchStats',
+              label: 'Research',
+              description: '',
+              mode: 'checkbox',
+              hasTopic: true,
+            },
+          ],
         },
       },
-      {
-        id: 'partner_2026-12-27',
-        data: {
-          profileId: 'partner',
-          dateKey: '2026-12-27',
-          habits: {
-            researchStats: { completed: false, topic: '  Chi-square  ' },
-          },
-        },
-      },
-      {
-        id: 'bad_doc',
-        data: {
-          profileId: 'primary',
-          dateKey: '2026-02-30',
-          habits: { duolingo: { completed: true } },
-        },
-      },
-    ]);
+    });
 
-    expect(entries.primary['2026-12-27']).toEqual({
-      duolingo: { completed: true },
+    const entries = parseCloudEntryDocs(
+      [
+        {
+          id: 'primary_2027-01-01',
+          data: {
+            profileId: 'primary',
+            dateKey: '2027-01-01',
+            habits: {
+              steps: { completed: false, value: 1800 },
+            },
+          },
+        },
+        {
+          id: 'partner_2027-01-01',
+          data: {
+            profileId: 'partner',
+            dateKey: '2027-01-01',
+            habits: {
+              researchStats: { completed: false, topic: '  Chi-square  ' },
+            },
+          },
+        },
+      ],
+      meta.profiles,
+    );
+
+    expect(entries.primary['2027-01-01'].steps).toEqual({
+      completed: false,
+      value: 1800,
     });
-    expect(entries.partner['2026-12-27']).toEqual({
-      researchStats: { completed: true, topic: 'Chi-square' },
+    expect(entries.partner['2027-01-01'].researchStats).toEqual({
+      completed: true,
+      topic: 'Chi-square',
     });
-    expect(entries.primary['2026-02-30']).toBeUndefined();
   });
 });

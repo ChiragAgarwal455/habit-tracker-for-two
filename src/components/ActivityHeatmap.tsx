@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { computeActivityHeatmap } from '../lib/consistency';
 import { formatDisplayDate } from '../lib/dates';
-import type { ProfileAccent, ProfileEntriesMap, ProfileId } from '../types/storage';
+import { getIntensityColor } from '../lib/progress';
+import type { ProfileAccent, ProfileEntriesMap, ProfileMeta } from '../types/storage';
 
 interface ActivityHeatmapProps {
-  profileId: ProfileId;
+  profileId: string;
+  profileMeta: ProfileMeta;
   accent: ProfileAccent;
   entries: ProfileEntriesMap;
   todayKey: string;
@@ -13,25 +15,11 @@ interface ActivityHeatmapProps {
 }
 
 const ROW_LABELS = ['Mon', '', 'Wed', '', 'Fri', '', 'Sun'] as const;
-
-const SAGE_RAMP = [
-  'bg-sand/85 border-hairline/70',
-  'bg-[#d4e4dc] border-[#bfd5ca]',
-  'bg-[#9ec1b1] border-[#89b19f]',
-  'bg-[#5e8e7b] border-[#4e7c6a]',
-  'bg-[#3f6b5b] border-[#33574a]',
-] as const;
-
-const CLAY_RAMP = [
-  'bg-sand/85 border-hairline/70',
-  'bg-[#f2dcd3] border-[#e6c7ba]',
-  'bg-[#dfaf9e] border-[#d39c88]',
-  'bg-[#c27e66] border-[#b26c54]',
-  'bg-[#a65d46] border-[#8f4e39]',
-] as const;
+const LEGEND_STOPS = [0, 0.25, 0.5, 0.75, 1] as const;
 
 export function ActivityHeatmap({
   profileId,
+  profileMeta,
   accent,
   entries,
   todayKey,
@@ -39,14 +27,12 @@ export function ActivityHeatmap({
   onSelectDate,
 }: ActivityHeatmapProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const ramp = accent === 'sage' ? SAGE_RAMP : CLAY_RAMP;
 
   const columns = useMemo(
-    () => computeActivityHeatmap(entries, profileId, weeks, todayKey),
-    [entries, profileId, weeks, todayKey],
+    () => computeActivityHeatmap(entries, profileMeta, weeks, todayKey),
+    [entries, profileMeta, weeks, todayKey],
   );
 
-  // Start scrolled to the rightmost (most recent) weeks on narrower screens.
   useEffect(() => {
     const el = scrollRef.current;
     if (el) {
@@ -70,15 +56,16 @@ export function ActivityHeatmap({
         </div>
 
         <div className="flex items-center gap-1 text-[10px] font-medium tracking-wide text-ink-subtle uppercase">
-          <span className="mr-0.5">Less</span>
-          {ramp.map((cls, idx) => (
+          <span className="mr-0.5">0%</span>
+          {LEGEND_STOPS.map((stop) => (
             <span
-              key={idx}
+              key={stop}
               aria-hidden="true"
-              className={`h-2.5 w-2.5 rounded-[3px] border ${cls}`}
+              style={getIntensityColor(stop, accent)}
+              className="h-2.5 w-2.5 rounded-[3px] border"
             />
           ))}
-          <span className="ml-0.5">More</span>
+          <span className="ml-0.5">100%</span>
         </div>
       </div>
 
@@ -94,12 +81,8 @@ export function ActivityHeatmap({
           ))}
         </div>
 
-        <div
-          ref={scrollRef}
-          className="min-w-0 flex-1 overflow-x-auto pb-1"
-        >
+        <div ref={scrollRef} className="min-w-0 flex-1 overflow-x-auto pb-1">
           <div className="inline-flex flex-col gap-1">
-            {/* Month labels row */}
             <div className="flex gap-1">
               {columns.map((col) => (
                 <div
@@ -111,7 +94,6 @@ export function ActivityHeatmap({
               ))}
             </div>
 
-            {/* 7-row × N-week matrix */}
             <div className="flex gap-1">
               {columns.map((col) => (
                 <div key={col.weekStartKey} className="flex flex-col gap-1">
@@ -125,8 +107,8 @@ export function ActivityHeatmap({
                         />
                       );
                     }
-                    const colorClass = ramp[Math.min(4, Math.max(0, cell.count))];
-                    const label = `${formatDisplayDate(cell.dateKey)}: ${cell.count} of 4 done`;
+                    const pct = Math.round(cell.score * 100);
+                    const label = `${formatDisplayDate(cell.dateKey)}: ${pct}% (${cell.metCount} of ${cell.totalCount} met)`;
                     const isToday = cell.dateKey === todayKey;
 
                     return (
@@ -136,9 +118,9 @@ export function ActivityHeatmap({
                         onClick={() => onSelectDate(cell.dateKey)}
                         title={label}
                         aria-label={label}
+                        style={getIntensityColor(cell.score, accent)}
                         className={[
                           'h-[15px] w-[15px] cursor-pointer rounded-[4px] border transition-transform duration-100 hover:scale-110 focus-visible:ring-2 focus-visible:ring-ink/40 focus-visible:outline-none',
-                          colorClass,
                           isToday ? 'ring-1 ring-ink/45 ring-offset-1 ring-offset-ivory' : '',
                         ].join(' ')}
                       />
@@ -152,7 +134,7 @@ export function ActivityHeatmap({
       </div>
 
       <p className="mt-2 text-[11px] text-ink-subtle">
-        Tap any square to open that day&rsquo;s check-in · color depth shows 0 to 4 habits done
+        Tap any square to open that day&rsquo;s check-in · color depth reflects exact daily progress
       </p>
     </section>
   );
