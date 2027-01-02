@@ -32,7 +32,7 @@ describe('consistency (dynamic habits + partial progress + Us)', () => {
     expect(res.milestone).toBeNull();
   });
 
-  it('rewards partial target progress in Month % while keeping streaks strict (>= target)', () => {
+  it('counts partial target progress toward completion and streaks while keeping fractional Month %', () => {
     const meta: ProfileMeta = {
       name: 'Me',
       habits: [
@@ -49,18 +49,19 @@ describe('consistency (dynamic habits + partial progress + Us)', () => {
       ],
     };
     const entries = {
-      '2026-12-26': { steps: { completed: false, value: 1800 } },
-      '2026-12-27': { steps: { completed: true, value: 2000 } },
+      '2026-12-26': { steps: { completed: true, value: 1800 } }, // 90% partial, counts for streak!
+      '2026-12-27': { steps: { completed: true, value: 2000 } }, // 100%
     };
 
     const habitStat = computeHabitConsistency(entries, meta.habits[0], today);
-    expect(habitStat.gentleRunDays).toBe(1);
-    expect(habitStat.totalDays).toBe(1);
+    expect(habitStat.gentleRunDays).toBe(2);
+    expect(habitStat.totalDays).toBe(2);
     expect(habitStat.last7[5].progress).toBeCloseTo(0.9);
     expect(habitStat.last7[6].progress).toBe(1);
 
     const summary = computeProfileSummary(entries, meta, 2026, 11, today);
-    expect(summary.monthPerfectDays).toBe(1);
+    expect(summary.monthPerfectDays).toBe(2);
+    // (0.9 + 1.0) / 27 elapsed days = 7%
     expect(summary.monthPercent).toBe(Math.round((1.9 / 27) * 100));
   });
 
@@ -116,7 +117,7 @@ describe('consistency (dynamic habits + partial progress + Us)', () => {
     const cols = computeActivityHeatmap(entries, meta, 20, today);
     expect(cols).toHaveLength(20);
     expect(cols[19].cells[6].score).toBeCloseTo(4.5 / 5);
-    expect(cols[19].cells[6].metCount).toBe(4);
+    expect(cols[19].cells[6].metCount).toBe(5);
     expect(cols[19].cells[6].totalCount).toBe(5);
 
     const ticks = computeRollingDailyTicks(entries, meta, 28, today);

@@ -33,7 +33,9 @@ describe('progress math & oklab colors', () => {
   it('computes fractional ratios for partial and exceeded target values', () => {
     expect(getHabitProgress(stepsHabit, undefined)).toBe(0);
     expect(getHabitProgress(stepsHabit, { completed: false, value: 1800 })).toBeCloseTo(0.9);
-    expect(isHabitMet(stepsHabit, { completed: false, value: 1800 })).toBe(false);
+    // Any positive value counts as completed / streak-eligible while keeping 0.9 gradient ratio.
+    expect(isHabitMet(stepsHabit, { completed: false, value: 1800 })).toBe(true);
+    expect(isHabitMet(stepsHabit, { completed: false, value: 0 })).toBe(false);
 
     expect(getHabitProgress(stepsHabit, { completed: true, value: 2000 })).toBe(1);
     expect(isHabitMet(stepsHabit, { completed: false, value: 2000 })).toBe(true);
@@ -50,7 +52,7 @@ describe('progress math & oklab colors', () => {
       steps: { completed: false, value: 1800 },
     };
     expect(getDayScore(active, day)).toBeCloseTo(0.95);
-    expect(getDayMetCount(active, day)).toBe(1);
+    expect(getDayMetCount(active, day)).toBe(2);
 
     expect(getDayScore([], day)).toBe(0);
   });

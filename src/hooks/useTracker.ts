@@ -542,8 +542,6 @@ export function useTracker(options?: UseTrackerOptions) {
       rawValue: number,
       opts?: { immediate?: boolean },
     ) => {
-      const habit = getHabitById(dataRef.current.profiles[profileId], habitId);
-      const target = habit?.target && habit.target > 0 ? habit.target : 1;
       const value = normalizeNumericValue(rawValue) ?? 0;
       const currentTopic = normalizeTopic(
         dataRef.current.entries[profileId][dateKey]?.[habitId]?.topic,
@@ -552,7 +550,8 @@ export function useTracker(options?: UseTrackerOptions) {
       const nextState: DailyHabitState | null =
         value > 0 || currentTopic !== null
           ? {
-              completed: value >= target,
+              // Any positive progress counts as completed & extends streaks.
+              completed: value > 0 || currentTopic !== null,
               value,
               ...(currentTopic !== null ? { topic: currentTopic } : {}),
             }
@@ -583,10 +582,9 @@ export function useTracker(options?: UseTrackerOptions) {
       let nextState: DailyHabitState | null;
       if (normalized !== null) {
         if (habit?.mode === 'target') {
-          const target = habit.target && habit.target > 0 ? habit.target : 1;
           const val = existingVal ?? 0;
           nextState = {
-            completed: val >= target,
+            completed: val > 0,
             ...(existingVal !== null ? { value: existingVal } : {}),
             topic: normalized,
           };

@@ -155,14 +155,10 @@ export function parseCloudEntryDocs(
       const habit = profileMeta ? getHabitById(profileMeta, habitId) : undefined;
       const topic = normalizeTopic(rawState.topic);
       const value = normalizeNumericValue(rawState.value);
-      const isTargetMet =
-        habit?.mode === 'target' &&
-        habit.target !== undefined &&
-        value !== null &&
-        value >= habit.target;
+      const isTargetMet = habit?.mode === 'target' && value !== null && value > 0;
       const completed =
         habit?.mode === 'target'
-          ? isTargetMet || (Boolean(rawState.completed) && value === null)
+          ? isTargetMet || (Boolean(rawState.completed) && value === null) || topic !== null
           : Boolean(rawState.completed || topic !== null);
 
       if (completed || (value !== null && value > 0) || topic !== null) {

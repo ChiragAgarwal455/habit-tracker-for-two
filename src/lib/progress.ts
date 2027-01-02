@@ -40,9 +40,10 @@ export function getHabitProgress(
 }
 
 /**
- * Strict completion boundary used for streaks & Perfect Days:
+ * Completion rule used for checkmarks, streaks, and Perfect Days:
  * - Checkbox mode: checked === true.
- * - Target mode: value >= target (100%).
+ * - Target mode: any positive progress (value > 0) counts toward completion & streaks,
+ *   while `getHabitProgress()` stays fractional (e.g. 1800 / 2000 = 0.90) for gradients & Month %.
  */
 export function isHabitMet(
   habit: HabitConfig,
@@ -50,9 +51,8 @@ export function isHabitMet(
 ): boolean {
   if (!state) return false;
   if (habit.mode === 'target') {
-    const target = habit.target && habit.target > 0 ? habit.target : 1;
     if (typeof state.value === 'number' && Number.isFinite(state.value)) {
-      return state.value >= target;
+      return state.value > 0;
     }
     return state.completed;
   }

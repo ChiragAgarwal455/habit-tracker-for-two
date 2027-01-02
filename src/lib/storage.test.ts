@@ -106,7 +106,7 @@ describe('storage (v2 + lossless v1 migration)', () => {
     if (loaded.ok) {
       expect(loaded.data.profiles.primary.habits).toHaveLength(5);
       expect(loaded.data.entries.primary['2027-01-01'].steps).toEqual({
-        completed: false,
+        completed: true,
         value: 1800,
       });
     }

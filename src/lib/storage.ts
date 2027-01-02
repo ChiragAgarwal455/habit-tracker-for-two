@@ -230,11 +230,7 @@ function sanitizeDayEntries(
 
     // Preserve numeric values on target habits & historical entries even if archived/modified.
     const hasValue = value !== null && value > 0;
-    const isTargetMet =
-      habit?.mode === 'target' &&
-      habit.target !== undefined &&
-      value !== null &&
-      value >= habit.target;
+    const isTargetMet = habit?.mode === 'target' && hasValue;
 
     const completed = rawState.completed || isTargetMet || topic !== null;
 
@@ -243,7 +239,10 @@ function sanitizeDayEntries(
     }
 
     const entry: DailyHabitState = {
-      completed: habit?.mode === 'target' ? isTargetMet || (rawState.completed && value === null) : completed,
+      completed:
+        habit?.mode === 'target'
+          ? isTargetMet || (rawState.completed && value === null) || topic !== null
+          : completed,
       ...(value !== null && (value > 0 || habit?.mode === 'target') ? { value } : {}),
       ...(topic !== null ? { topic } : {}),
     };

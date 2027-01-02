@@ -54,7 +54,7 @@ export function HabitCard({
   const numericForDisplay =
     draftValue === '' ? savedValue : Math.max(0, Number(draftValue) || 0);
   const effectiveState: DailyHabitState | undefined = isTarget
-    ? { completed: numericForDisplay >= target, value: numericForDisplay, topic: draftTopic }
+    ? { completed: numericForDisplay > 0, value: numericForDisplay, topic: draftTopic }
     : state;
 
   const met = isHabitMet(habit, effectiveState);
@@ -164,7 +164,7 @@ export function HabitCard({
               <span className="truncate text-[15px] leading-snug font-medium text-ink">
                 {habit.label}
               </span>
-              {isTarget && numericForDisplay > 0 && !met && (
+              {isTarget && numericForDisplay > 0 && numericForDisplay < target && (
                 <span
                   className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold tabular-nums ${partialPillClass}`}
                 >

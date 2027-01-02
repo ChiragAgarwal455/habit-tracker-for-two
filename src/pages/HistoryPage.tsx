@@ -253,12 +253,12 @@ export function HistoryPage({
                       const done = isHabitMet(habit, day?.[habit.id]);
                       const val = day?.[habit.id]?.value;
                       const partial =
-                        !done &&
                         habit.mode === 'target' &&
                         typeof val === 'number' &&
                         val > 0 &&
                         habit.target &&
-                        habit.target > 0
+                        habit.target > 0 &&
+                        val < habit.target
                           ? val / habit.target
                           : 0;
                       return (
@@ -271,10 +271,10 @@ export function HistoryPage({
                           }
                           className={[
                             'h-1.5 w-1.5 rounded-full transition-colors',
-                            done
-                              ? accentDotFilled
-                              : partial > 0
-                                ? ''
+                            partial > 0
+                              ? ''
+                              : done
+                                ? accentDotFilled
                                 : isFuture
                                   ? 'bg-hairline/60'
                                   : 'bg-hairline-strong/80',

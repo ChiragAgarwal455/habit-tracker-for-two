@@ -53,11 +53,12 @@ describe('Daily Check-In (v2)', () => {
 
     expect(screen.getByText('1,800 / 2,000 steps')).toBeInTheDocument();
     expect(screen.getAllByText('90%').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByRole('checkbox', { name: /Steps/i })).not.toBeChecked();
+    // Partial progress (> 0) marks the task checked and counts toward streaks.
+    expect(screen.getByRole('checkbox', { name: /Steps/i })).toBeChecked();
 
     const saved = JSON.parse(window.localStorage.getItem(APP_CONFIG.storageKey) ?? '{}');
     expect(saved.entries.primary[getTodayLocal()].steps).toEqual({
-      completed: false,
+      completed: true,
       value: 1800,
     });
   });

@@ -90,7 +90,7 @@ describe('cloudSync pure helpers (v2 + v1 auto-migration)', () => {
     );
 
     expect(entries.primary['2027-01-01'].steps).toEqual({
-      completed: false,
+      completed: true,
       value: 1800,
     });
     expect(entries.partner['2027-01-01'].researchStats).toEqual({
